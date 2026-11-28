@@ -20,7 +20,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Petición HTTPS nativa idéntica a OkHttp 4.9.3 de Android
 function httpGetOkHttp(urlStr) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
@@ -32,7 +31,7 @@ function httpGetOkHttp(urlStr) {
         'User-Agent': 'okhttp/4.9.3',
         'Accept-Encoding': 'identity'
       },
-      timeout: 10000
+      timeout: 8000
     };
 
     const req = https.request(options, res => {
@@ -67,6 +66,7 @@ async function fetchAndDecrypt(relativePath) {
   try {
     const { status, body } = await httpGetOkHttp(fullUrl);
     if (status !== 200 || !body || body.startsWith('<') || body.length < 32) {
+      lastError = `HTTP ${status} en ${relativePath}`;
       return null;
     }
     return JSON.parse(decryptAES(body));
@@ -76,7 +76,6 @@ async function fetchAndDecrypt(relativePath) {
   }
 }
 
-// Los 7 catálogos exactos de AK47 Fútbol en Vivo
 const FIXED_CATALOGS = [
   { id: 'ak47_canales_es', name: '📺 Canales de Fútbol en Español' },
   { id: 'ak47_laliga', name: '🇪🇸 LaLiga y Fútbol Español' },
@@ -89,13 +88,11 @@ const FIXED_CATALOGS = [
 
 function classifyIntoCatalog(itemName, categoryName) {
   const text = `${itemName} ${categoryName}`.toUpperCase();
-
-  // Si es un canal fijo (no "Equipo A vs Equipo B")
   const isMatch = /\bVS\b|\bV\b| - /.test(text);
+
   if (!isMatch && /(ESPN|FOX|TNT|TUDN|DSPORTS|DIRECTV|WIN|TYC|GOL|BEIN|CANAL 5|AZTECA|MOVISTAR|DAZN|DISNEY|STAR|SKY|PARAMOUNT|PEACOCK)/.test(text)) {
     return 'ak47_canales_es';
   }
-
   if (/(LALIGA|LA LIGA|ESPAÑA|SPANISH|REAL MADRID|BARCELONA|ATLETICO|SEVILLA|BETIS|VALENCIA|VILLARREAL|ATHLETIC|REAL SOCIEDAD|GIRONA|COPA DEL REY|SEGUNDA)/.test(text)) {
     return 'ak47_laliga';
   }
@@ -224,26 +221,28 @@ async function getAllItems(force = false) {
     .filter(cat => cat && cat.visible === true && cat.type === 'custom' && cat.api);
 
   const collected = [];
-  for (const cat of validCategories) {
-    const channelList = await fetchAndDecrypt(cat.api);
-    if (!Array.isArray(channelList)) continue;
+  await Promise.all(
+    validCategories.map(async cat => {
+      const channelList = await fetchAndDecrypt(cat.api);
+      if (!Array.isArray(channelList)) return;
 
-    for (const entry of channelList) {
-      const ch = typeof entry.channel === 'string' ? JSON.parse(entry.channel) : entry.channel;
-      if (!ch || ch.visible !== true || !ch.links) continue;
+      for (const entry of channelList) {
+        const ch = typeof entry.channel === 'string' ? JSON.parse(entry.channel) : entry.channel;
+        if (!ch || ch.visible !== true || !ch.links) continue;
 
-      const name = ch.name.trim();
-      const categoryName = cat.name.trim();
-      collected.push({
-        id: 'ak47_pro_' + Buffer.from(`${categoryName}::${name}`).toString('base64url'),
-        catalogId: classifyIntoCatalog(name, categoryName),
-        name,
-        logo: ch.logo || cat.logo || 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
-        category: categoryName,
-        linksPath: ch.links
-      });
-    }
-  }
+        const name = ch.name.trim();
+        const categoryName = cat.name.trim();
+        collected.push({
+          id: 'ak47_pro_' + Buffer.from(`${categoryName}::${name}`).toString('base64url'),
+          catalogId: classifyIntoCatalog(name, categoryName),
+          name,
+          logo: ch.logo || cat.logo || 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
+          category: categoryName,
+          linksPath: ch.links
+        });
+      }
+    })
+  );
 
   if (collected.length > 0) {
     cacheItems = collected;
@@ -255,11 +254,10 @@ async function getAllItems(force = false) {
 
 getAllItems(true);
 
-// 1. MANIFIESTO CON LOS 7 CATÁLOGOS FIJOS (igual que AK47 Fútbol en Vivo)
 app.get('/manifest.json', (req, res) => {
   res.json({
-    id: 'community.ak47.sports.pro.v3',
-    version: '3.0.0',
+    id: 'community.ak47.sports.pro.v4',
+    version: '4.0.0',
     name: 'AK47 Sports Pro (7 Catálogos + Opciones)',
     description: 'Fútbol en vivo ordenado por ligas y canales con opciones numeradas, cadena, idioma y calidad.',
     logo: 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
@@ -275,11 +273,12 @@ app.get('/manifest.json', (req, res) => {
   });
 });
 
-// 2. CATÁLOGOS POR LIGA / CANAL
-app.get('/catalog/tv/:catalogId/:extra?.json', async (req, res) => {
+// Función compartida para ambas rutas de catálogo (con y sin parámetros extra)
+async function handleCatalogRequest(req, res) {
   const all = await getAllItems();
-  const { catalogId } = req.params;
-  const params = new URLSearchParams(req.params.extra || '');
+  const catalogId = req.params.catalogId;
+  const extraStr = req.params.extra || '';
+  const params = new URLSearchParams(extraStr);
   const searchFilter = (params.get('search') || '').toLowerCase();
 
   let filtered = all.filter(item => item.catalogId === catalogId);
@@ -300,9 +299,12 @@ app.get('/catalog/tv/:catalogId/:extra?.json', async (req, res) => {
   }));
 
   res.json({ metas });
-});
+}
 
-// 3. FICHA DEL PARTIDO
+// Rutas explícitas compatibles con Express 4 y Express 5
+app.get('/catalog/tv/:catalogId.json', handleCatalogRequest);
+app.get('/catalog/tv/:catalogId/:extra.json', handleCatalogRequest);
+
 app.get('/meta/tv/:id.json', async (req, res) => {
   const all = await getAllItems();
   const found = all.find(i => i.id === req.params.id);
@@ -323,7 +325,6 @@ app.get('/meta/tv/:id.json', async (req, res) => {
   });
 });
 
-// 4. OPCIONES NUMERADAS Y DETALLADAS AL DARLE A REPRODUCIR
 app.get('/stream/tv/:id.json', async (req, res) => {
   const all = await getAllItems();
   const targetItem = all.find(i => i.id === req.params.id);
@@ -388,7 +389,7 @@ app.get('/debug', async (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.send('<h1>AK47 Sports Pro v3 activo</h1><p>7 Catálogos listos en <code>/manifest.json</code> | Diagnóstico: <code>/debug</code></p>');
+  res.send('<h1>AK47 Sports Pro v4 activo</h1><p>7 Catálogos listos en <code>/manifest.json</code> | Diagnóstico: <code>/debug</code></p>');
 });
 
-app.listen(PORT, () => console.log(`Addon AK47 Sports Pro v3 activo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`Addon AK47 Sports Pro v4 activo en puerto ${PORT}`));
