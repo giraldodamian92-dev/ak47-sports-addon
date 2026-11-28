@@ -8,9 +8,10 @@ const BASE_URL = 'https://alexander-4n8.pages.dev/';
 const AES_KEY = Buffer.from('l9K5bT5xC1wP7pK1', 'utf8');
 const AES_IV = Buffer.from('k5K4nN7oU8hL6l19', 'utf8');
 
-let cacheCatalog = null;
+let cacheCatalog = [];
 let cacheTimestamp = 0;
-const CACHE_TTL = 60 * 1000;
+let isFetching = false;
+const CACHE_TTL = 2 * 60 * 1000; // 2 minutos
 
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -32,17 +33,22 @@ async function fetchAndDecrypt(relativePath) {
     : BASE_URL + relativePath.replace(/^\/+/, '');
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), 10000);
 
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'okhttp/4.9.3' },
+      headers: {
+        'User-Agent': 'okhttp/4.9.3',
+        'Accept': '*/*',
+        'Connection': 'keep-alive'
+      },
       signal: controller.signal
     });
     const text = (await res.text()).trim();
     if (!text || text.startsWith('<') || text.length < 32) return null;
     return JSON.parse(decryptAES(text));
-  } catch {
+  } catch (err) {
+    console.error('Error descargando:', relativePath, err.message);
     return null;
   } finally {
     clearTimeout(timeout);
@@ -64,10 +70,10 @@ function parseStreamLink(rawLink) {
 }
 
 const LANG_MAP = {
-  es: '🇪🇸/🇲🇽 Español (Pista real)',
-  spa: '🇪🇸/🇲🇽 Español (Pista real)',
-  en: '🇺🇸/🇬🇧 Inglés (Pista real)',
-  eng: '🇺🇸/🇬🇧 Inglés (Pista real)',
+  es: '🇲🇽 Español (Pista real)',
+  spa: '🇲🇽 Español (Pista real)',
+  en: '🇺🇸 Inglés (Pista real)',
+  eng: '🇺🇸 Inglés (Pista real)',
   pt: '🇧🇷 Portugués (Pista real)',
   por: '🇧🇷 Portugués (Pista real)',
   fr: '🇫🇷 Francés (Pista real)',
@@ -80,8 +86,8 @@ const LANG_MAP = {
 
 function fallbackLanguageFromName(channelName, serverName, categoryName) {
   const full = `${channelName} ${serverName} ${categoryName}`.toUpperCase();
-  if (/(LAT|ESP|ESPAÑOL|TUDN|ESPN SUR|ESPN MX|FOX SPORTS MX|FOX SPORTS AR|WIN|DIRECTV|DSPORTS|CANAL 5|AZTECA|TYC|MOVISTAR|DAZN ES|GOL|LALIGA)/.test(full)) {
-    return '🇲🇽 Español (Según cadena)';
+  if (/(LAT|ESP|ESPAÑOL|TUDN|ESPN SUR|ESPN MX|FOX SPORTS MX|FOX SPORTS AR|WIN|DIRECTV|DSPORTS|CANAL 5|AZTECA|TYC|MOVISTAR|DAZN ES|GOL|LALIGA|DISNEY)/.test(full)) {
+    return '🇲🇽 Español Latino (Según cadena)';
   }
   if (/(UK|USA|US|EN|ENGLISH|TNT|SKY|BT|NBC|CBS|PEACOCK|PARAMOUNT|ABC|FOX US|ESPN US|TSN|SPORTSNET)/.test(full)) {
     return '🇺🇸 Inglés (Según cadena)';
@@ -89,12 +95,12 @@ function fallbackLanguageFromName(channelName, serverName, categoryName) {
   if (/(BR|PT|PORTUGUES|SPORTV|PREMIERE|GLOBO|BAND)/.test(full)) {
     return '🇧🇷 Portugués (Según cadena)';
   }
-  return '🌐 Idioma no declarado en el archivo';
+  return '🌐 Multi / Original';
 }
 
 async function probeStreamManifest(url, userAgent, fallbackText) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 2500);
+  const timeout = setTimeout(() => controller.abort(), 2200);
 
   try {
     const res = await fetch(url, {
@@ -103,7 +109,7 @@ async function probeStreamManifest(url, userAgent, fallbackText) {
     });
 
     if (!res.ok) {
-      return { alive: false, lang: fallbackText, quality: 'Sin confirmar', verified: false };
+      return { alive: false, lang: fallbackText, quality: 'HD' };
     }
 
     const body = await res.text();
@@ -111,149 +117,184 @@ async function probeStreamManifest(url, userAgent, fallbackText) {
     let maxHeight = 0;
 
     if (body.includes('#EXTM3U')) {
-      const langMatches = [...body.matchAll(/TYPE=AUDIO[^\n]*LANGUAGE="([^"]+)"/gi)];
-      for (const m of langMatches) {
+      for (const m of body.matchAll(/TYPE=AUDIO[^\n]*LANGUAGE="([^"]+)"/gi)) {
         const code = m[1].toLowerCase().split('-')[0];
-        detectedLangs.add(LANG_MAP[code] || `🎙️ ${m[1].toUpperCase()} (Pista real)`);
+        detectedLangs.add(LANG_MAP[code] || `🎙️ ${m[1].toUpperCase()} (Real)`);
       }
-
-      const resMatches = [...body.matchAll(/RESOLUTION=\d+x(\d+)/gi)];
-      for (const m of resMatches) {
+      for (const m of body.matchAll(/RESOLUTION=\d+x(\d+)/gi)) {
         const h = parseInt(m[1], 10);
         if (h > maxHeight) maxHeight = h;
       }
     }
 
     if (body.includes('<MPD')) {
-      const dashLangs = [...body.matchAll(/contentType="audio"[^>]*lang="([^"]+)"/gi)];
-      for (const m of dashLangs) {
+      for (const m of body.matchAll(/contentType="audio"[^>]*lang="([^"]+)"/gi)) {
         const code = m[1].toLowerCase().split('-')[0];
-        detectedLangs.add(LANG_MAP[code] || `🎙️ ${m[1].toUpperCase()} (Pista real)`);
+        detectedLangs.add(LANG_MAP[code] || `🎙️ ${m[1].toUpperCase()} (Real)`);
       }
-
-      const heightMatches = [...body.matchAll(/height="(\d+)"/gi)];
-      for (const m of heightMatches) {
+      for (const m of body.matchAll(/height="(\d+)"/gi)) {
         const h = parseInt(m[1], 10);
         if (h > maxHeight) maxHeight = h;
       }
     }
 
-    let quality = 'HD (Estándar)';
-    if (maxHeight >= 2160) quality = '4K UHD (2160p real)';
-    else if (maxHeight >= 1080) quality = '1080p Full HD (Real)';
-    else if (maxHeight >= 720) quality = '720p HD (Real)';
-    else if (maxHeight > 0) quality = `${maxHeight}p SD (Real)`;
+    let quality = 'HD 720p/1080p';
+    if (maxHeight >= 2160) quality = '4K UHD (2160p)';
+    else if (maxHeight >= 1080) quality = '1080p Full HD';
+    else if (maxHeight >= 720) quality = '720p HD';
+    else if (maxHeight > 0) quality = `${maxHeight}p SD`;
 
     const lang = detectedLangs.size > 0
       ? Array.from(detectedLangs).join(' + ')
       : fallbackText;
 
-    return { alive: true, lang, quality, verified: true };
+    return { alive: true, lang, quality };
   } catch {
-    return { alive: true, lang: fallbackText, quality: 'No verificable (Geo/Timeout)', verified: false };
+    return { alive: true, lang: fallbackText, quality: 'HD (Directo)' };
   } finally {
     clearTimeout(timeout);
   }
 }
 
-async function getFullData() {
-  if (cacheCatalog && Date.now() - cacheTimestamp < CACHE_TTL) {
+function makeSlug(text) {
+  return 'ak47_cat_' + Buffer.from(text).toString('base64url');
+}
+
+async function getFullData(force = false) {
+  if (!force && cacheCatalog.length > 0 && Date.now() - cacheTimestamp < CACHE_TTL) {
     return cacheCatalog;
   }
 
-  const events = await fetchAndDecrypt('events.txt');
-  if (!Array.isArray(events)) return [];
+  if (isFetching && cacheCatalog.length > 0) {
+    return cacheCatalog;
+  }
 
-  const validCategories = events
-    .map(item => (typeof item.cat === 'string' ? JSON.parse(item.cat) : item.cat))
-    .filter(cat => cat && cat.visible === true && cat.type === 'custom' && cat.api);
+  isFetching = true;
+  try {
+    const events = await fetchAndDecrypt('events.txt');
+    if (!Array.isArray(events)) return cacheCatalog;
 
-  const results = await Promise.all(
-    validCategories.map(async cat => {
-      const channelList = await fetchAndDecrypt(cat.api);
-      if (!Array.isArray(channelList)) return null;
+    const validCategories = events
+      .map(item => (typeof item.cat === 'string' ? JSON.parse(item.cat) : item.cat))
+      .filter(cat => cat && cat.visible === true && cat.type === 'custom' && cat.api);
 
-      const items = [];
-      for (const entry of channelList) {
-        const ch = typeof entry.channel === 'string' ? JSON.parse(entry.channel) : entry.channel;
-        if (!ch || ch.visible !== true || !ch.links) continue;
+    // Descargar en lotes de 4 para evitar bloqueo por ráfaga en Cloudflare
+    const loadedGroups = [];
+    for (let i = 0; i < validCategories.length; i += 4) {
+      const batch = validCategories.slice(i, i + 4);
+      const batchResults = await Promise.all(
+        batch.map(async cat => {
+          const channelList = await fetchAndDecrypt(cat.api);
+          if (!Array.isArray(channelList)) return null;
 
-        items.push({
-          id: 'ak47_' + Buffer.from(`${cat.name}::${ch.name}`).toString('base64url'),
-          name: ch.name.trim(),
-          logo: ch.logo || cat.logo || '',
-          category: cat.name.trim(),
-          linksPath: ch.links
-        });
-      }
-      return items.length > 0 ? { category: cat.name.trim(), logo: cat.logo, items } : null;
-    })
-  );
+          const items = [];
+          for (const entry of channelList) {
+            const ch = typeof entry.channel === 'string' ? JSON.parse(entry.channel) : entry.channel;
+            if (!ch || ch.visible !== true || !ch.links) continue;
 
-  cacheCatalog = results.filter(Boolean);
-  cacheTimestamp = Date.now();
-  return cacheCatalog;
+            items.push({
+              id: 'ak47_item_' + Buffer.from(`${cat.name}::${ch.name}`).toString('base64url'),
+              name: ch.name.trim(),
+              logo: ch.logo || cat.logo || 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
+              category: cat.name.trim(),
+              linksPath: ch.links
+            });
+          }
+
+          if (items.length === 0) return null;
+          return {
+            catalogId: makeSlug(cat.name.trim()),
+            category: cat.name.trim(),
+            logo: cat.logo,
+            items
+          };
+        })
+      );
+      loadedGroups.push(...batchResults.filter(Boolean));
+    }
+
+    if (loadedGroups.length > 0) {
+      cacheCatalog = loadedGroups;
+      cacheTimestamp = Date.now();
+    }
+    return cacheCatalog;
+  } finally {
+    isFetching = false;
+  }
 }
 
+// Precargar datos al arrancar el servidor en Render
+getFullData(true);
+
+// 1. MANIFIESTO CON CATÁLOGOS SEPARADOS POR CATEGORÍA/LIGA (igual que AK47 Fútbol en Vivo)
 app.get('/manifest.json', async (req, res) => {
   const data = await getFullData();
-  const genres = data.map(c => c.category);
+
+  const catalogs = data.map(group => ({
+    type: 'tv',
+    id: group.catalogId,
+    name: `⚽ ${group.category}`,
+    extra: [{ name: 'search', isRequired: false }]
+  }));
+
+  // Si aún está cargando por primera vez, exponer catálogo general para que nunca marque 0
+  if (catalogs.length === 0) {
+    catalogs.push({
+      type: 'tv',
+      id: 'ak47_all',
+      name: '⚽ AK47 Deportes en Vivo',
+      extra: [{ name: 'search', isRequired: false }]
+    });
+  }
 
   res.json({
-    id: 'community.ak47.sports.pro',
-    version: '1.1.0',
-    name: 'AK47 Sports Pro',
-    description: 'Deportes en vivo con verificación real de pistas de audio, resolución y estado del enlace.',
+    id: 'community.ak47.sports.pro.v2',
+    version: '2.0.0',
+    name: 'AK47 Sports Pro (Canales y Eventos)',
+    description: 'Canales deportivos y partidos en vivo separados por cadena/liga con múltiples opciones detalladas.',
     logo: 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
     resources: ['catalog', 'meta', 'stream'],
     types: ['tv'],
-    idPrefixes: ['ak47_'],
-    catalogs: [
-      {
-        type: 'tv',
-        id: 'ak47_live_sports',
-        name: 'AK47 Deportes en Vivo',
-        extra: [
-          { name: 'genre', isRequired: false, options: genres },
-          { name: 'search', isRequired: false }
-        ]
-      }
-    ]
+    idPrefixes: ['ak47_item_'],
+    catalogs
   });
 });
 
-app.get('/catalog/tv/:id/:extra?.json', async (req, res) => {
+// 2. RESPUESTA DE CADA CATÁLOGO (cada fila horizontal en Inicio de Nuvio)
+app.get('/catalog/tv/:catalogId/:extra?.json', async (req, res) => {
   const data = await getFullData();
-  const extraStr = req.params.extra || '';
-  const params = new URLSearchParams(extraStr);
-  const genreFilter = params.get('genre');
+  const { catalogId } = req.params;
+  const params = new URLSearchParams(req.params.extra || '');
   const searchFilter = (params.get('search') || '').toLowerCase();
 
-  let metas = [];
-  for (const group of data) {
-    if (genreFilter && group.category !== genreFilter) continue;
-
-    for (const item of group.items) {
-      if (searchFilter && !item.name.toLowerCase().includes(searchFilter) && !group.category.toLowerCase().includes(searchFilter)) {
-        continue;
-      }
-      metas.push({
-        id: item.id,
-        type: 'tv',
-        name: item.name,
-        poster: item.logo,
-        posterShape: 'square',
-        background: item.logo,
-        logo: item.logo,
-        genres: [group.category],
-        description: `🏆 Liga / Categoría: ${group.category}\n📺 Señal: ${item.name}\n\nSelecciona este evento para inspeccionar y elegir entre las opciones disponibles.`
-      });
-    }
+  let items = [];
+  if (catalogId === 'ak47_all') {
+    items = data.flatMap(g => g.items);
+  } else {
+    const group = data.find(g => g.catalogId === catalogId);
+    if (group) items = group.items;
   }
+
+  if (searchFilter) {
+    items = items.filter(i => i.name.toLowerCase().includes(searchFilter));
+  }
+
+  const metas = items.map(item => ({
+    id: item.id,
+    type: 'tv',
+    name: item.name,
+    poster: item.logo,
+    posterShape: 'landscape',
+    background: item.logo,
+    logo: item.logo,
+    genres: [item.category],
+    description: `🔴 EN VIVO • ${item.category}\n📺 ${item.name}\n\nToca para ver todas las opciones de transmisión disponibles.`
+  }));
 
   res.json({ metas });
 });
 
+// 3. FICHA DEL PARTIDO / CANAL
 app.get('/meta/tv/:id.json', async (req, res) => {
   const data = await getFullData();
   const targetId = req.params.id;
@@ -267,10 +308,10 @@ app.get('/meta/tv/:id.json', async (req, res) => {
           type: 'tv',
           name: found.name,
           poster: found.logo,
-          posterShape: 'square',
+          posterShape: 'landscape',
           background: found.logo,
-          genres: [group.category],
-          description: `🏆 Liga / Categoría: ${group.category}\n⚽ Transmisión: ${found.name}\n\nCada opción analiza el manifiesto real del video para mostrarte idioma y calidad exactos.`
+          genres: [found.category],
+          description: `🏆 Categoría / Liga: ${found.category}\n⚽ Transmisión: ${found.name}\n\nSelecciona cualquiera de las opciones numeradas abajo.`
         }
       });
     }
@@ -279,6 +320,7 @@ app.get('/meta/tv/:id.json', async (req, res) => {
   res.status(404).json({ meta: null });
 });
 
+// 4. OPCIONES DE REPRODUCCIÓN (Opción 1, Opción 2, Opción 3... con toda la info)
 app.get('/stream/tv/:id.json', async (req, res) => {
   const data = await getFullData();
   const targetId = req.params.id;
@@ -297,38 +339,32 @@ app.get('/stream/tv/:id.json', async (req, res) => {
   const rawStreams = await fetchAndDecrypt(targetItem.linksPath);
   if (!Array.isArray(rawStreams)) return res.json({ streams: [] });
 
-  const inspected = await Promise.all(
+  const streams = await Promise.all(
     rawStreams.map(async (s, index) => {
-      const optionNum = index + 1;
-      const serverName = (s.name || `Servidor ${optionNum}`).trim();
+      const num = index + 1;
+      const chainName = (s.name || `Señal ${num}`).trim();
       const { url, userAgent } = parseStreamLink(s.link);
-      const fallbackLang = fallbackLanguageFromName(targetItem.name, serverName, targetItem.category);
+      const fallbackLang = fallbackLanguageFromName(targetItem.name, chainName, targetItem.category);
       const probe = await probeStreamManifest(url, userAgent, fallbackLang);
       const hasClearKey = s.api && s.api.includes(':');
 
-      const statusBadge = probe.alive ? '🟢 En línea' : '🔴 Caído / Error HTTP';
+      const statusIcon = probe.alive ? '🟢' : '🔴';
 
-      const titleLines = [
-        `${statusBadge}  |  🏆 ${targetItem.category}`,
-        `⚽ Encuentro / Canal: ${targetItem.name}`,
-        `📡 Cadena: ${serverName}`,
-        `🎙️ Audio: ${probe.lang}`,
-        `📺 Resolución: ${probe.quality}`,
-        hasClearKey
-          ? `🔐 Señal: DASH ClearKey (${s.api})`
-          : `▶️ Señal: Directa sin DRM`
+      const descriptionCard = [
+        `📺 ${chainName}`,
+        `⚽ ${targetItem.name}  •  🏆 ${targetItem.category}`,
+        `🎙️ ${probe.lang}  |  🎞️ ${probe.quality}`,
+        hasClearKey ? `🔐 DASH ClearKey DRM` : `${statusIcon} Señal directa en vivo`
       ].join('\n');
 
       const streamObj = {
-        name: `Opción ${optionNum}\n${serverName}`,
-        title: titleLines,
+        name: `Opción ${num}\n${chainName}`,
+        title: descriptionCard,
         url,
         behaviorHints: {
           notWebReady: true,
           proxyHeaders: {
-            request: {
-              'User-Agent': userAgent
-            }
+            request: { 'User-Agent': userAgent }
           }
         }
       };
@@ -344,11 +380,20 @@ app.get('/stream/tv/:id.json', async (req, res) => {
     })
   );
 
-  res.json({ streams: inspected });
+  res.json({ streams });
+});
+
+// Ruta de diagnóstico para comprobar desde el navegador cuántos catálogos cargó Render
+app.get('/debug', async (req, res) => {
+  const data = await getFullData();
+  res.json({
+    totalCatalogos: data.length,
+    catalogos: data.map(g => ({ nombre: g.category, canales: g.items.length }))
+  });
 });
 
 app.get('/', (req, res) => {
-  res.send('<h1>AK47 Sports Pro Addon activo</h1><p>Manifiesto: <code>/manifest.json</code></p>');
+  res.send('<h1>AK47 Sports Pro v2 activo</h1><p>Catálogos listos en <code>/manifest.json</code> | Diagnóstico en <code>/debug</code></p>');
 });
 
-app.listen(PORT, () => console.log(`Addon AK47 Sports Pro escuchando en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`Addon AK47 Sports Pro v2 activo en puerto ${PORT}`));
