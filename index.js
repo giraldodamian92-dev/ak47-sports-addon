@@ -50,12 +50,32 @@ function httpGetOkHttp(urlStr) {
   });
 }
 
-function decryptAES(base64Text) {
-  const clean = base64Text.replace(/\s+/g, '');
+function decryptAES(rawText) {
+  // 1. Si ya viene como JSON plano sin cifrar, devolverlo directo
+  if (rawText.startsWith('[') || rawText.startsWith('{')) {
+    return rawText;
+  }
+
+  // 2. Limpiar BOM, espacios, saltos de línea y caracteres fuera de Base64
+  let cleanB64 = rawText.replace(/^\uFEFF/, '').replace(/[^A-Za-z0-9+/=]/g, '');
+
+  // Asegurar padding Base64 múltiplo de 4
+  const pad = cleanB64.length % 4;
+  if (pad > 0) {
+    cleanB64 += '='.repeat(4 - pad);
+  }
+
+  let cipherBuf = Buffer.from(cleanB64, 'base64');
+
+  // Asegurar bloque AES múltiplo de 16 bytes
+  const remainder = cipherBuf.length % 16;
+  if (remainder !== 0) {
+    cipherBuf = cipherBuf.subarray(0, cipherBuf.length - remainder);
+  }
+
   const decipher = crypto.createDecipheriv('aes-128-cbc', AES_KEY, AES_IV);
-  let decrypted = decipher.update(clean, 'base64', 'utf8');
-  decrypted += decipher.final('utf8');
-  return decrypted;
+  const decryptedBuf = Buffer.concat([decipher.update(cipherBuf), decipher.final()]);
+  return decryptedBuf.toString('utf8').replace(/^\uFEFF/, '').trim();
 }
 
 async function fetchAndDecrypt(relativePath) {
@@ -65,11 +85,12 @@ async function fetchAndDecrypt(relativePath) {
 
   try {
     const { status, body } = await httpGetOkHttp(fullUrl);
-    if (status !== 200 || !body || body.startsWith('<') || body.length < 32) {
-      lastError = `HTTP ${status} en ${relativePath}`;
+    if (status !== 200 || !body || body.startsWith('<') || body.length < 16) {
+      lastError = `HTTP ${status} en ${relativePath} (len=${body ? body.length : 0})`;
       return null;
     }
-    return JSON.parse(decryptAES(body));
+    const plain = decryptAES(body);
+    return JSON.parse(plain);
   } catch (err) {
     lastError = `${relativePath}: ${err.message}`;
     return null;
@@ -256,8 +277,8 @@ getAllItems(true);
 
 app.get('/manifest.json', (req, res) => {
   res.json({
-    id: 'community.ak47.sports.pro.v4',
-    version: '4.0.0',
+    id: 'community.ak47.sports.pro.v5',
+    version: '5.0.0',
     name: 'AK47 Sports Pro (7 Catálogos + Opciones)',
     description: 'Fútbol en vivo ordenado por ligas y canales con opciones numeradas, cadena, idioma y calidad.',
     logo: 'https://i.ibb.co/vZs9dmq/reduced-20231220-140843.jpg',
@@ -273,7 +294,6 @@ app.get('/manifest.json', (req, res) => {
   });
 });
 
-// Función compartida para ambas rutas de catálogo (con y sin parámetros extra)
 async function handleCatalogRequest(req, res) {
   const all = await getAllItems();
   const catalogId = req.params.catalogId;
@@ -301,7 +321,6 @@ async function handleCatalogRequest(req, res) {
   res.json({ metas });
 }
 
-// Rutas explícitas compatibles con Express 4 y Express 5
 app.get('/catalog/tv/:catalogId.json', handleCatalogRequest);
 app.get('/catalog/tv/:catalogId/:extra.json', handleCatalogRequest);
 
@@ -389,7 +408,7 @@ app.get('/debug', async (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.send('<h1>AK47 Sports Pro v4 activo</h1><p>7 Catálogos listos en <code>/manifest.json</code> | Diagnóstico: <code>/debug</code></p>');
+  res.send('<h1>AK47 Sports Pro v5 activo</h1><p>7 Catálogos listos en <code>/manifest.json</code> | Diagnóstico: <code>/debug</code></p>');
 });
 
-app.listen(PORT, () => console.log(`Addon AK47 Sports Pro v4 activo en puerto ${PORT}`));
+app.listen(PORT, () => console.log(`Addon AK47 Sports Pro v5 activo en puerto ${PORT}`));
