@@ -1,0 +1,12 @@
+{
+  "name": "ak47-sports-addon",
+  "version": "1.1.0",
+  "description": "Addon de deportes en vivo con detección real de idioma, resolución y múltiples opciones",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.0"
+  }
+}
